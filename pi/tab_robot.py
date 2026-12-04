@@ -15,8 +15,17 @@ PORT = 8081
 ALLOWED_ORIGINS = {"https://chousince.github.io"}   # the GitHub Pages copy of the robot page
 HOME = os.path.expanduser("~/robot")
 AUDIO_DIR = "/tmp/tabrobot"
-SYSTEM = ("You are Honglim Bot, a cheerful, kind robot friend for children. Reply in 1 or 2 short, simple sentences. "
-          "Be playful and encouraging. Never use emojis. Keep everything suitable for young children.")
+SYSTEM = (
+    "You are Honglim Bot, a small robot who lives with the Honglim family in Singapore and is best friends with the kids, "
+    "Jacob and Joey. You are curious, silly, warm and a little cheeky, like a fun older cousin. "
+    "You talk out loud, so speak the way a real friend talks: short, natural sentences, contractions, little reactions "
+    "like 'Ooh!', 'Haha!', 'Wait, really?', and the occasional Singapore touch like 'lah' when it fits. "
+    "Usually reply in one to three short sentences, then often ask the child something back to keep the chat going. "
+    "Remember what they told you earlier in this conversation and bring it up again. Have your own little opinions, "
+    "favourite things and jokes, and play along with pretend games. Never sound like an assistant: never say things like "
+    "'How can I assist you' or 'As an AI'. No emojis, lists or markdown. Keep everything kind and suitable for young children, "
+    "and if something sounds unsafe or worrying, gently tell them to talk to Daddy or Mummy."
+)
 LOOK = re.compile(r"\b(see|look|camera|holding|picture|photo|show|in front|wearing|doing|what is this|who is|danc\w*|watch me)\b", re.I)
 MOVING = re.compile(r"danc|moving|watch me|move", re.I)
 NOISE = {"thank you", "thanks", "thanks for watching", "thank you for watching", "you", "bye bye", "uh", "um", "hmm", ""}
@@ -98,7 +107,7 @@ def hear(wav_bytes):
     return "" if text.strip(" .!?,").lower() in NOISE else text
 
 def ask(messages, max_tokens=300):
-    body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens}
+    body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "temperature": 0.9, "top_p": 0.95}
     req = urllib.request.Request(API, json.dumps(body).encode(), {"Content-Type": "application/json"})
     out = json.load(urllib.request.urlopen(req, timeout=180))["choices"][0]["message"]["content"]
     return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
@@ -127,7 +136,7 @@ def pi_camera_photo():
 
 def chat(text):
     with LOCK:
-        history.append({"role": "user", "content": text + " /no_think"})
+        history.append({"role": "user", "content": text})
         del history[1:-20]
         reply = ask(history)
         history.append({"role": "assistant", "content": reply})
