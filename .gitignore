@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+# private settings and logs stay on the Pi
+screen_time.json
+*.jsonl
+*.jpg
