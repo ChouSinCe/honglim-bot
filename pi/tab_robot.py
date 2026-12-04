@@ -22,6 +22,63 @@ MOVING = re.compile(r"danc|moving|watch me|move", re.I)
 NOISE = {"thank you", "thanks", "thanks for watching", "thank you for watching", "you", "bye bye", "uh", "um", "hmm", ""}
 
 os.makedirs(AUDIO_DIR, exist_ok=True)
+
+# ---------- phone alerts (ntfy app) ----------
+SETTINGS = os.path.join(HOME, "robot_settings.json")       # private, stays on the Pi
+def settings():
+    d = json.load(open(SETTINGS)) if os.path.exists(SETTINGS) else {}
+    if not d.get("ntfy_topic"):
+        d["ntfy_topic"] = "honglim-bot-" + uuid.uuid4().hex[:16]   # hard-to-guess private channel name
+        json.dump(d, open(SETTINGS, "w"), indent=1); os.chmod(SETTINGS, 0o600)
+    return d
+def alert_phone(title, message):
+    topic = settings()["ntfy_topic"]
+    try:
+        req = urllib.request.Request("https://ntfy.sh/" + topic, message.encode(),
+                                     {"Title": title, "Priority": "urgent", "Tags": "rotating_light"})
+        urllib.request.urlopen(req, timeout=15)
+        print("Phone alert sent:", message)
+    except Exception as e:
+        print("phone alert failed:", e)
+
+# ---------- sleep watch ----------
+PROFILES = ["Jacob", "Joey"]
+WATCH_START = re.compile(r"\b(watch|monitor|look after|keep an eye on|check on)\b.*\b(sleep|sleeping|asleep|nap|napping|bed)\b", re.I)
+WATCH_STOP = re.compile(r"\b(stop|cancel|finish|end)\b.*\b(watch|watching|monitor|monitoring|alarm)\b|\bi'?m here\b|\bstop the alarm\b", re.I)
+WATCH = {"on": False}
+def start_watch(text):
+    name = next((p for p in PROFILES if p.lower() in text.lower()), "the child")
+    WATCH.clear(); WATCH.update(on=True, name=name, asleep_seen=0, awake=0, alarm=False, last_alert=0, last="")
+    return name
+def check_sleep(image):
+    name = WATCH["name"]
+    prompt = (f"This photo is from a camera watching {name} sleep. Reply ONLY with JSON: "
+              '{"child_visible": true or false, "state": "asleep | awake | unsure"}. '
+              '"awake" = eyes open, sitting or standing up, or moving around. "asleep" = lying still with eyes closed.')
+    out = ask([{"role": "user", "content": [{"type": "text", "text": prompt},
+                                            {"type": "image_url", "image_url": {"url": image}}]}], 200)
+    return json.loads(re.search(r"\{.*\}", out, re.S).group(0))
+def watch_step(image):
+    seen = check_sleep(image)
+    state = str(seen.get("state", "unsure")).lower()
+    if not seen.get("child_visible") and WATCH["asleep_seen"] >= 2:
+        state = "awake"                                   # was asleep, now gone from the bed = awake
+    WATCH["last"] = state
+    if state == "asleep":
+        WATCH["asleep_seen"] += 1; WATCH["awake"] = 0
+    elif state == "awake":
+        WATCH["awake"] += 1
+    print(time.strftime("%H:%M"), "sleep watch:", state, seen)
+    name = WATCH["name"]
+    # alarm only after he was seen asleep twice, then awake twice in a row (avoids false alarms)
+    if WATCH["asleep_seen"] >= 2 and WATCH["awake"] >= 2:
+        if not WATCH["alarm"] or time.time() - WATCH["last_alert"] > 120:
+            alert_phone(f"{name} is awake!", f"Honglim Bot: {name} woke up ({time.strftime('%H:%M')}).")
+            WATCH["last_alert"] = time.time()
+        WATCH["alarm"] = True
+        msg = f"Daddy! Daddy! {name} is awake! {name} is awake!"
+        return {"state": state, "alarm": True, "reply": msg, "audio": speak(msg)}
+    return {"state": state, "alarm": False, "asleep_seen": WATCH["asleep_seen"]}
 LOCK = threading.Lock()
 history = [{"role": "system", "content": SYSTEM}]
 
@@ -120,6 +177,17 @@ class Web(BaseHTTPRequestHandler):
                 text = hear(self.body())
                 if not text: return self.send(200, {"heard": ""})
                 print("Child:", text)
+                if WATCH.get("on") and WATCH_STOP.search(text):
+                    WATCH["on"] = False
+                    reply = "Okay, I stopped watching."
+                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "watch_stop": True})
+                if WATCH_START.search(text):
+                    name = start_watch(text)
+                    reply = (f"Okay! I will watch {name} quietly while he sleeps, and I will shout and call Daddy "
+                             "when he wakes up. Say stop watching to stop.") if name != "the child" else \
+                            "Okay! I will watch quietly, and I will shout and call Daddy when they wake up. Say stop watching to stop."
+                    alert_phone("Sleep watch started", f"Honglim Bot is watching {name} sleep. You will get an alert here when he wakes up.")
+                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "watch": {"name": name, "every": 30}})
                 if LOOK.search(text):
                     shots = 4 if MOVING.search(text) else 1
                     return self.send(200, {"heard": text, "need_photo": shots, "reply": "Let me look.", "audio": speak("Let me look.")})
@@ -127,6 +195,17 @@ class Web(BaseHTTPRequestHandler):
             elif self.path == "/look":
                 d = json.loads(self.body() or b"{}")
                 text, reply = d.get("text", "What do you see?"), look(d.get("text", "What do you see?"), d.get("images", [])[:4])
+            elif self.path == "/watch":
+                if not WATCH.get("on"): return self.send(200, {"stopped": True})
+                d = json.loads(self.body() or b"{}")
+                img = (d.get("images") or [None])[0]
+                if not img:
+                    try: img = pi_camera_photo()
+                    except Exception: return self.send(200, {"state": "no camera"})
+                return self.send(200, watch_step(img))
+            elif self.path == "/watch_stop":
+                WATCH["on"] = False
+                reply, text = "Okay, I stopped watching.", ""
             elif self.path == "/hello":
                 reply, text = "Hello! I'm ready. Talk to me!", ""
             else:
@@ -148,4 +227,5 @@ if __name__ == "__main__":
     print("Loading ears...")
     ears = WhisperModel("base", device="cpu", compute_type="int8")
     print(f"Robot ready: open http://<pi-ip>:{PORT} on the Tab and tap the screen")
+    print("Phone alerts: install the 'ntfy' app and subscribe to topic:", settings()["ntfy_topic"])
     ThreadingHTTPServer(("0.0.0.0", PORT), Web).serve_forever()

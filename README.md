@@ -35,6 +35,17 @@ systemctl --user restart tab-robot      # if installed as a service
 
 The page itself updates automatically from GitHub Pages.
 
+## Sleep watch
+
+Say: *"Monitor if Jacob is sleeping"* (or "watch Jacob sleep").
+The robot checks the Tab camera every 30 seconds. After it has seen him asleep, and then sees him awake twice in a row,
+it shouts on the Tab (red flashing eyes) and sends an urgent alert to the parent's phone.
+Tap the screen or say "stop watching" to stop.
+
+Phone alerts use the free **ntfy** app: install it, then subscribe to the topic shown in the Pi log
+(`journalctl --user -u tab-robot | grep ntfy`). The topic is a random private name stored only on the Pi.
+This is a helper, not a safety device: don't rely on it in place of checking on a child yourself.
+
 ## Settings
 
 At the top of each file in `pi/`: AI address (`API`), model (`MODEL`), voice (`VOICE`).

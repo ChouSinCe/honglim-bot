@@ -14,7 +14,7 @@ video{display:none}
 <div id="start">👋 Tap to wake me up<small id="why"></small></div>
 <script>
 const c=document.getElementById('c'),x=c.getContext('2d'),sayEl=document.getElementById('say'),heardEl=document.getElementById('heard');
-let W,H,mode='sleep',text='',look={x:0,y:0},target={x:0,y:0},blink=0,nextBlink=0,happyUntil=0,mouth=0;
+let W,H,mode='sleep',text='',watching=null,alarm=false,wakeLock=null,look={x:0,y:0},target={x:0,y:0},blink=0,nextBlink=0,happyUntil=0,mouth=0;
 function size(){W=c.width=innerWidth*devicePixelRatio;H=c.height=innerHeight*devicePixelRatio}addEventListener('resize',size);size();
 
 /* ---------- face ---------- */
@@ -28,7 +28,7 @@ function draw(){
   const open=1-Math.sin(Math.min(1,blink)*Math.PI);
   x.fillStyle='#000';x.fillRect(0,0,W,H);
   const glow=mode==='hearing'?(.75+.25*Math.sin(now/150)):1;
-  x.shadowColor='#0ff';x.shadowBlur=u*.06*glow;x.fillStyle=mode==='sleep'?'#145':'#5ff';
+  const red=alarm&&Math.floor(now/400)%2===0;x.shadowColor=red?'#f44':'#0ff';x.shadowBlur=u*.06*glow;x.fillStyle=red?'#f66':(mode==='sleep'||(watching&&mode==='idle'))?'#145':'#5ff';
   const ew=u*.28,eh=(mode==='hearing'?u*.42:mode==='looking'?u*.18:u*.36),gap=u*.42,cy=H*.43;
   const happy=now<happyUntil||(mode==='talking'&&/[!]|great|yay|wow|fun|love/i.test(text));
   for(const s of[-1,1]){const cx=W/2+s*gap/2+look.x*u*.08,ey=cy+look.y*u*.08;
@@ -37,6 +37,7 @@ function draw(){
     rr(cx,ey,ew,Math.max(u*.02,eh*open),u*.08)}
   if(mode==='talking'){mouth+=((.3+Math.abs(Math.sin(now/90))*.7)-mouth)*.4;rr(W/2,H*.76,u*.22,u*.03+u*.07*mouth,u*.04)}
   if(mode==='thinking'){for(let i=0;i<3;i++){x.globalAlpha=.3+.7*Math.max(0,Math.sin(now/250-i*.8));x.beginPath();x.arc(W/2+(i-1)*u*.07,H*.78,u*.022,0,7);x.fill()}x.globalAlpha=1}
+  if(watching&&!alarm&&mode==='idle'){x.shadowBlur=0;x.fillStyle='#5ff';x.globalAlpha=.4+.3*Math.sin(now/600);x.font=(u*.07)+'px sans-serif';x.fillText('z z z',W/2+u*.25,H*.22);x.globalAlpha=1}
   x.shadowBlur=0;sayEl.style.opacity=(mode==='talking'&&text)?1:0;if(mode==='talking')sayEl.textContent=text;
   requestAnimationFrame(draw)}
 requestAnimationFrame(draw);
@@ -75,6 +76,8 @@ async function send(chunks){
     if(r.need_photo){const p=play(r.audio,r.reply);mode='looking';const imgs=await photos(r.need_photo);await p;mode='looking';
       const r2=await post('/look',JSON.stringify({text:r.heard,images:imgs}),'application/json');await play(r2.audio,r2.reply)}
     else await play(r.audio,r.reply);
+    if(r.watch)startWatch(r.watch);
+    if(r.watch_stop)stopWatch(false);
   }catch(e){heardEl.textContent='⚠️ cannot reach the robot ('+e.message+')'}
   mode='idle';busy=false;pre=[];loud=0}
 async function photos(n){
@@ -83,6 +86,23 @@ async function photos(n){
   for(let i=0;i<n;i++){cv.width=640;cv.height=Math.round(640*video.videoHeight/Math.max(1,video.videoWidth));
     cv.getContext('2d').drawImage(video,0,0,cv.width,cv.height);out.push(cv.toDataURL('image/jpeg',.75));if(i<n-1)await new Promise(r=>setTimeout(r,700))}
   return out}
+/* ---------- sleep watch ---------- */
+async function startWatch(w){watching=w;alarm=false;heardEl.textContent='👀 watching '+w.name+' sleep…';
+  try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}
+  watchTick()}
+function stopWatch(tell){const was=watching;watching=null;alarm=false;if(wakeLock){wakeLock.release().catch(()=>{});wakeLock=null}
+  heardEl.textContent='';if(tell&&was)post('/watch_stop','{}','application/json').then(r=>play(r.audio,r.reply)).catch(()=>{})}
+async function watchTick(){
+  if(!watching)return;
+  if(!busy){
+    try{const imgs=await photos(1);const r=await post('/watch',JSON.stringify({images:imgs}),'application/json');
+      if(r.stopped){stopWatch(false);return}
+      if(!alarm)heardEl.textContent='👀 watching '+watching.name+' – '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})+': '+(r.state||'…');
+      if(r.alarm){alarm=true;heardEl.textContent='🚨 '+watching.name+' is awake! Tap the screen to stop the alarm';busy=true;
+        for(let i=0;i<3&&alarm;i++)await play(r.audio,r.reply);busy=false;mode='idle'}
+    }catch(e){heardEl.textContent='⚠️ watch check failed ('+e.message+')'}}
+  setTimeout(watchTick,alarm?20000:(watching?watching.every*1000:30000))}
+document.addEventListener('visibilitychange',async()=>{if(watching&&document.visibilityState==='visible'){try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}}});
 async function hello(){busy=true;heardEl.textContent='connecting to the robot…';
   try{const r=await post('/hello','{}','application/json');heardEl.textContent='✅ connected – talk to me!';await play(r.audio,r.reply)}
   catch(e){heardEl.textContent='⚠️ cannot reach the robot at '+(PI||location.origin)+' ('+e.message+')'}mode='idle';busy=false}
@@ -100,5 +120,7 @@ st.onclick=async()=>{
   const src=ac.createMediaStreamSource(stream);proc=ac.createScriptProcessor(2048,1,1);proc.onaudioprocess=onAudio;
   const mute=ac.createGain();mute.gain.value=0;src.connect(proc);proc.connect(mute);mute.connect(ac.destination);
   st.style.display='none';mode='idle'};
-document.body.addEventListener('click',e=>{if(e.target!==st)happyUntil=performance.now()+1800});
+document.body.addEventListener('click',e=>{if(e.target===st)return;
+  if(alarm){stopWatch(true);return}            // tap = "I'm here", stops the alarm
+  happyUntil=performance.now()+1800});
 </script></body></html>
