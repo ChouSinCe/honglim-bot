@@ -65,7 +65,7 @@ def check_sleep(image):
               '{"child_visible": true or false, "state": "asleep | awake | unsure"}. '
               '"awake" = eyes open, sitting or standing up, or moving around. "asleep" = lying still with eyes closed.')
     out = ask([{"role": "user", "content": [{"type": "text", "text": prompt},
-                                            {"type": "image_url", "image_url": {"url": image}}]}], 200)
+                                            {"type": "image_url", "image_url": {"url": image}}]}], 200, temperature=0.1)
     return json.loads(re.search(r"\{.*\}", out, re.S).group(0))
 def watch_step(image):
     seen = check_sleep(image)
@@ -106,8 +106,8 @@ def hear(wav_bytes):
     text = " ".join(s.text for s in segs).strip()
     return "" if text.strip(" .!?,").lower() in NOISE else text
 
-def ask(messages, max_tokens=300):
-    body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "temperature": 0.9, "top_p": 0.95}
+def ask(messages, max_tokens=300, temperature=0.9):
+    body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_p": 0.95}
     req = urllib.request.Request(API, json.dumps(body).encode(), {"Content-Type": "application/json"})
     out = json.load(urllib.request.urlopen(req, timeout=180))["choices"][0]["message"]["content"]
     return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
