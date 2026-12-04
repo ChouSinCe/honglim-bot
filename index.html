@@ -63,12 +63,14 @@ function onAudio(e){
 /* ---------- talking to the Pi ---------- */
 const PI=(new URLSearchParams(location.search).get('pi')||(location.hostname.endsWith('github.io')?'https://honglim-pi.tail9a44c6.ts.net':'')).replace(/\/$/,'');
 async function post(url,body,type){const r=await fetch(PI+url,{method:'POST',headers:{'Content-Type':type},body});return r.json()}
-function play(url,t){return new Promise(res=>{text=t||'';mode='talking';const a=new Audio(PI+url);a.onended=a.onerror=()=>{setTimeout(res,300)};a.play().catch(()=>res())})}
+function play(url,t){return new Promise(res=>{text=t||'';mode='talking';const a=new Audio(PI+url);a.volume=1;
+  a.onended=()=>setTimeout(res,300);a.onerror=()=>{heardEl.textContent='🔇 cannot load my voice from the Pi';setTimeout(res,300)};
+  a.play().catch(e=>{heardEl.textContent='🔇 cannot play sound ('+e.message+') – tap the screen and check the volume';res()})})}
 async function send(chunks){
   busy=true;mode='thinking';
   try{
     const r=await post('/talk',toWav(chunks,ac.sampleRate),'audio/wav');
-    if(!r.heard){mode='idle';busy=false;return}
+    if(!r.heard){heardEl.textContent='🎤 (I heard something but could not catch the words)';mode='idle';busy=false;return}
     heardEl.textContent='🎤 '+r.heard;
     if(r.need_photo){const p=play(r.audio,r.reply);mode='looking';const imgs=await photos(r.need_photo);await p;mode='looking';
       const r2=await post('/look',JSON.stringify({text:r.heard,images:imgs}),'application/json');await play(r2.audio,r2.reply)}
@@ -81,7 +83,9 @@ async function photos(n){
   for(let i=0;i<n;i++){cv.width=640;cv.height=Math.round(640*video.videoHeight/Math.max(1,video.videoWidth));
     cv.getContext('2d').drawImage(video,0,0,cv.width,cv.height);out.push(cv.toDataURL('image/jpeg',.75));if(i<n-1)await new Promise(r=>setTimeout(r,700))}
   return out}
-async function hello(){busy=true;try{const r=await post('/hello','{}','application/json');await play(r.audio,r.reply)}catch(e){}mode='idle';busy=false}
+async function hello(){busy=true;heardEl.textContent='connecting to the robot…';
+  try{const r=await post('/hello','{}','application/json');heardEl.textContent='✅ connected – talk to me!';await play(r.audio,r.reply)}
+  catch(e){heardEl.textContent='⚠️ cannot reach the robot at '+(PI||location.origin)+' ('+e.message+')'}mode='idle';busy=false}
 
 /* ---------- start (needs one tap) ---------- */
 const st=document.getElementById('start'),why=document.getElementById('why');
