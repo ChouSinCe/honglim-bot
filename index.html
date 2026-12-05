@@ -28,7 +28,7 @@ function draw(){
   const open=1-Math.sin(Math.min(1,blink)*Math.PI);
   x.fillStyle='#000';x.fillRect(0,0,W,H);
   const glow=mode==='hearing'?(.75+.25*Math.sin(now/150)):1;
-  const red=alarm&&Math.floor(now/400)%2===0;x.shadowColor=red?'#f44':'#0ff';x.shadowBlur=u*.06*glow;x.fillStyle=red?'#f66':(mode==='sleep'||(watching&&mode==='idle'))?'#145':'#5ff';
+  const red=alarm&&Math.floor(now/400)%2===0;x.shadowColor=red?'#f44':'#0ff';x.shadowBlur=u*.06*glow;x.fillStyle=red?'#f66':(mode==='sleep'||(watching&&watching.kind==='sleep'&&mode==='idle'))?'#145':'#5ff';
   const ew=u*.28,eh=(mode==='hearing'?u*.42:mode==='looking'?u*.18:u*.36),gap=u*.42,cy=H*.43;
   const happy=now<happyUntil||(mode==='talking'&&/[!]|great|yay|wow|fun|love/i.test(text));
   for(const s of[-1,1]){const cx=W/2+s*gap/2+look.x*u*.08,ey=cy+look.y*u*.08;
@@ -37,7 +37,7 @@ function draw(){
     rr(cx,ey,ew,Math.max(u*.02,eh*open),u*.08)}
   if(mode==='talking'){mouth+=((.3+Math.abs(Math.sin(now/90))*.7)-mouth)*.4;rr(W/2,H*.76,u*.22,u*.03+u*.07*mouth,u*.04)}
   if(mode==='thinking'){for(let i=0;i<3;i++){x.globalAlpha=.3+.7*Math.max(0,Math.sin(now/250-i*.8));x.beginPath();x.arc(W/2+(i-1)*u*.07,H*.78,u*.022,0,7);x.fill()}x.globalAlpha=1}
-  if(watching&&!alarm&&mode==='idle'){x.shadowBlur=0;x.fillStyle='#5ff';x.globalAlpha=.4+.3*Math.sin(now/600);x.font=(u*.07)+'px sans-serif';x.fillText('z z z',W/2+u*.25,H*.22);x.globalAlpha=1}
+  if(watching&&watching.kind==='sleep'&&!alarm&&mode==='idle'){x.shadowBlur=0;x.fillStyle='#5ff';x.globalAlpha=.4+.3*Math.sin(now/600);x.font=(u*.07)+'px sans-serif';x.fillText('z z z',W/2+u*.25,H*.22);x.globalAlpha=1}
   x.shadowBlur=0;sayEl.style.opacity=(mode==='talking'&&text)?1:0;if(mode==='talking')sayEl.textContent=text;
   requestAnimationFrame(draw)}
 requestAnimationFrame(draw);
@@ -87,7 +87,7 @@ async function photos(n){
     cv.getContext('2d').drawImage(video,0,0,cv.width,cv.height);out.push(cv.toDataURL('image/jpeg',.75));if(i<n-1)await new Promise(r=>setTimeout(r,700))}
   return out}
 /* ---------- sleep watch ---------- */
-async function startWatch(w){watching=w;alarm=false;heardEl.textContent='👀 watching '+w.name+' sleep…';
+async function startWatch(w){watching=w;alarm=false;heardEl.textContent=w.kind==='screen'?'👀 watching screen time':'👀 watching '+w.name+' sleep…';
   try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}
   watchTick()}
 function stopWatch(tell){const was=watching;watching=null;alarm=false;if(wakeLock){wakeLock.release().catch(()=>{});wakeLock=null}
@@ -98,6 +98,7 @@ async function watchTick(){
     try{const imgs=await photos(1);const r=await post('/watch',JSON.stringify({images:imgs}),'application/json');
       if(r.stopped){stopWatch(false);return}
       if(!alarm)heardEl.textContent='👀 watching '+watching.name+' – '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})+': '+(r.state||'…');
+      if(r.remind){busy=true;await play(r.audio,r.reply);busy=false;mode='idle'}
       if(r.alarm){alarm=true;heardEl.textContent='🚨 '+watching.name+' is awake! Tap the screen to stop the alarm';busy=true;
         for(let i=0;i<3&&alarm;i++)await play(r.audio,r.reply);busy=false;mode='idle'}
     }catch(e){heardEl.textContent='⚠️ watch check failed ('+e.message+')'}}

@@ -48,6 +48,13 @@ Phone alerts use the free **ntfy** app: install it, then subscribe to the topic 
 (`journalctl --user -u tab-robot | grep ntfy`). The topic is a random private name stored only on the Pi.
 This is a helper, not a safety device: don't rely on it in place of checking on a child yourself.
 
+## Screen-time watch
+
+Say: *"Tell me if Jacob plays the phone for more than 30 minutes"* (or "watch Jacob's screen time"; default 30 min).
+The robot checks the Tab camera every minute for phone, tablet, games or TV. At the limit it reminds the child out loud
+and alerts the parent's phone, then again every 10 minutes if they carry on. About 3 minutes away from screens counts as a break.
+If someone stops the watch by voice, the parent gets a message too.
+
 ## Settings
 
 At the top of each file in `pi/`: AI address (`API`), model (`MODEL`), voice (`VOICE`).

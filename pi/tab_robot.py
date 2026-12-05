@@ -59,10 +59,51 @@ PROFILES = ["Jacob", "Joey"]
 WATCH_START = re.compile(r"\b(watch|monitor|look after|keep an eye on|check on)\b.*\b(sleep|sleeping|asleep|nap|napping|bed)\b", re.I)
 WATCH_STOP = re.compile(r"\b(stop|cancel|finish|end)\b.*\b(watch|watching|monitor|monitoring|alarm)\b|\bi'?m here\b|\bstop the alarm\b", re.I)
 WATCH = {"on": False}
-def start_watch(text):
+SCREEN_START = re.compile(r"\b(watch|monitor|tell me|tell daddy|check|keep an eye on|look after)\b.*\b(phone|handphone|tablet|ipad|game|games|gaming|tv|television|screen|youtube|switch)\b", re.I)
+SCREEN = {"phone", "tablet", "game", "tv"}
+WHAT = {"phone": "on the phone", "tablet": "on the tablet", "game": "playing games", "tv": "watching TV"}
+
+def start_watch(text, kind="sleep"):
     name = next((p for p in PROFILES if p.lower() in text.lower()), "the child")
-    WATCH.clear(); WATCH.update(on=True, name=name, asleep_seen=0, awake=0, alarm=False, last_alert=0, last="")
+    WATCH.clear(); WATCH.update(on=True, kind=kind, name=name, asleep_seen=0, awake=0, alarm=False, last_alert=0, last="")
+    if kind == "screen":
+        m = re.search(r"(\d+)\s*(min|minute)", text, re.I); h = re.search(r"(\d+|an|one)\s*hour", text, re.I)
+        WATCH["limit"] = int(m.group(1)) if m else (60 * (1 if h.group(1) in ("an", "one") else int(h.group(1))) if h else 30)
+        WATCH.update(session_start=None, off_screen=0, last_remind=0)
     return name
+
+def check_screen(image):
+    prompt = ("This photo is from a camera in a child's room. Reply ONLY with JSON: "
+              '{"child_visible": true or false, "activity": "phone | tablet | game | tv | study | reading | playing | other | none"}. '
+              '"phone" = looking at a mobile phone, "tablet" = looking at a tablet or iPad, "game" = holding a game controller or console, '
+              '"tv" = watching TV. Choose the main activity.')
+    out = ask([{"role": "user", "content": [{"type": "text", "text": prompt},
+                                            {"type": "image_url", "image_url": {"url": image}}]}], 200, temperature=0.1)
+    return json.loads(re.search(r"\{.*\}", out, re.S).group(0))
+
+def screen_step(image):
+    seen = check_screen(image)
+    act = str(seen.get("activity", "other")).lower()
+    now = time.time(); name = WATCH["name"]
+    if act in SCREEN:
+        WATCH["off_screen"] = 0
+        if WATCH["session_start"] is None: WATCH["session_start"] = now
+        WATCH["what"] = act
+    else:
+        WATCH["off_screen"] += 1
+        if WATCH["off_screen"] >= 3: WATCH["session_start"] = None      # about 3 minutes away = a real break
+    mins = int((now - WATCH["session_start"]) / 60) if WATCH["session_start"] else 0
+    print(time.strftime("%H:%M"), "screen watch:", act, f"{mins} min")
+    res = {"state": f"{act} ({mins} min)" if act in SCREEN else act, "minutes": mins}
+    if act in SCREEN and mins >= WATCH["limit"] and now - WATCH["last_remind"] >= 600:
+        what = WHAT[WATCH["what"]]
+        first = WATCH["last_remind"] == 0
+        WATCH["last_remind"] = now
+        msg = (f"{name if name != 'the child' else 'Hey'}, you've been {what} for {mins} minutes. Time to take a break now, okay? Let's rest your eyes."
+               if first else f"{name if name != 'the child' else 'Hey'}, you're still {what}. Please put it down now and take a break.")
+        alert_phone(f"{name} - screen time", f"Honglim Bot: {name} has been {what} for {mins} minutes" + ("." if first else " and was reminded again."))
+        res.update(remind=True, reply=msg, audio=speak(msg))
+    return res
 def check_sleep(image):
     name = WATCH["name"]
     prompt = (f"This photo is from a camera watching {name} sleep. Reply ONLY with JSON: "
@@ -72,6 +113,8 @@ def check_sleep(image):
                                             {"type": "image_url", "image_url": {"url": image}}]}], 200, temperature=0.1)
     return json.loads(re.search(r"\{.*\}", out, re.S).group(0))
 def watch_step(image):
+    if WATCH.get("kind") == "screen":
+        return screen_step(image)
     seen = check_sleep(image)
     state = str(seen.get("state", "unsure")).lower()
     if not seen.get("child_visible") and WATCH["asleep_seen"] >= 2:
@@ -231,14 +274,24 @@ class Web(BaseHTTPRequestHandler):
                 if WATCH.get("on") and WATCH_STOP.search(text):
                     WATCH["on"] = False
                     reply = "Okay, I stopped watching."
+                    if WATCH.get("kind") == "screen":     # keep the parent informed
+                        alert_phone("Screen-time watch stopped", f"Honglim Bot: the screen-time watch for {WATCH['name']} was stopped by voice.")
                     return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "watch_stop": True})
+                if SCREEN_START.search(text) and not WATCH_START.search(text):
+                    name = start_watch(text, "screen")
+                    who = name if name != "the child" else "you"
+                    reply = (f"Okay! I'll keep an eye on screen time. If {who} use the phone, tablet, games or TV for more than "
+                             f"{WATCH['limit']} minutes, I'll remind {who} to take a break and let Daddy know.").replace(f"If {name} use", f"If {name} uses")
+                    alert_phone("Screen-time watch started", f"Honglim Bot is watching {name}'s screen time (limit {WATCH['limit']} min).")
+                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply),
+                                           "watch": {"name": name, "every": 60, "kind": "screen"}})
                 if WATCH_START.search(text):
                     name = start_watch(text)
                     reply = (f"Okay! I will watch {name} quietly while he sleeps, and I will shout and call Daddy "
                              "when he wakes up. Say stop watching to stop.") if name != "the child" else \
                             "Okay! I will watch quietly, and I will shout and call Daddy when they wake up. Say stop watching to stop."
                     alert_phone("Sleep watch started", f"Honglim Bot is watching {name} sleep. You will get an alert here when he wakes up.")
-                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "watch": {"name": name, "every": 30}})
+                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "watch": {"name": name, "every": 30, "kind": "sleep"}})
                 if LOOK.search(text):
                     shots = 4 if MOVING.search(text) else 1
                     return self.send(200, {"heard": text, "need_photo": shots, "reply": "Let me look.", "audio": speak("Let me look.")})
