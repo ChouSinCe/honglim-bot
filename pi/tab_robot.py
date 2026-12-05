@@ -24,7 +24,9 @@ SYSTEM = (
     "You talk out loud, so speak the way a real person talks: short, natural sentences, contractions, little reactions "
     "like 'Oh!', 'Really?' or 'Nice!', and the occasional Singapore touch like 'lah' when it fits. "
     "Usually reply in one to three short sentences, and often ask the child something back to keep the chat going. "
-    "Remember what they told you earlier in this conversation and bring it up again. "
+    "Only talk about things the child actually said in this conversation. Never make up memories, past events, "
+    "stories or facts about the child, the family or yourself, and never pretend they told you something they didn't. "
+    "If you don't know something, say so or ask them. "
     "Do not make jokes, puns or silly remarks unless the child asks for a joke; be friendly and genuine instead. "
     "Play along with pretend games if they start one. Never sound like an assistant: never say things like "
     "'How can I assist you' or 'As an AI'. No emojis, lists or markdown. Keep everything kind and suitable for young children, "
@@ -181,7 +183,7 @@ def loaded_model():
         pass
     return None
 
-def ask(messages, max_tokens=300, temperature=0.9):
+def ask(messages, max_tokens=300, temperature=0.7):
     global MODEL
     for attempt in range(2):
         body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_p": 0.95}
@@ -219,8 +221,12 @@ def pi_camera_photo():
     subprocess.run(["fswebcam", "-q", "-r", "1280x720", "--no-banner", "/tmp/look.jpg"])
     return "data:image/jpeg;base64," + base64.b64encode(open("/tmp/look.jpg", "rb").read()).decode()
 
+LAST_CHAT = [0.0]
 def chat(text):
     with LOCK:
+        if time.time() - LAST_CHAT[0] > 600:
+            del history[1:]
+        LAST_CHAT[0] = time.time()
         history.append({"role": "user", "content": text})
         del history[1:-20]
         reply = ask(history)
