@@ -2,14 +2,14 @@
 # The Pi does the hearing (Whisper), the voice (edge-tts) and talks to the AI on the PC.
 #   run:  ~/robot/venv/bin/python ~/honglim-bot/pi/tab_robot.py
 #   Tab:  open http://<pi-ip>:8081 in Chrome (see the setup notes for the one-time Chrome flag)
-import base64, io, json, os, re, subprocess, threading, time, urllib.parse, urllib.request, uuid, wave
+import base64, io, json, os, re, subprocess, threading, time, urllib.error, urllib.parse, urllib.request, uuid, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 from faster_whisper import WhisperModel
 
 # ---------- settings ----------
 API = "https://honglim-pc.tail9a44c6.ts.net/v1/chat/completions"
-MODEL = "qwen/qwen3-vl-8b"          # one model for chatting and seeing
+MODEL = "gemma-3-12b-it-qat"       # one model for chatting and seeing (Gemma 3 12B QAT, warmer chat)
 VOICE = "en-US-AnaNeural"
 # Hearing: the PC's bigger, more accurate speech model (Local AI); the Pi's small one is the backup.
 STT_URL = "https://honglim-pc.tail9a44c6.ts.net:8443/api/transcribe"
@@ -124,11 +124,35 @@ def hear(wav_bytes):
         text = " ".join(s.text for s in segs).strip()
     return "" if text.strip(" .!?,").lower() in NOISE else text
 
+def loaded_model():
+    """Whichever chat/vision model LM Studio has loaded right now."""
+    base = API.split("/v1/")[0]
+    try:
+        with urllib.request.urlopen(base + "/api/v0/models", timeout=10) as r:
+            models = json.load(r).get("data", [])
+        for want in ("vlm", "llm"):
+            for m in models:
+                if m.get("state") == "loaded" and m.get("type") == want:
+                    return m.get("id")
+    except Exception:
+        pass
+    return None
+
 def ask(messages, max_tokens=300, temperature=0.9):
-    body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_p": 0.95}
-    req = urllib.request.Request(API, json.dumps(body).encode(), {"Content-Type": "application/json"})
-    out = json.load(urllib.request.urlopen(req, timeout=180))["choices"][0]["message"]["content"]
-    return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+    global MODEL
+    for attempt in range(2):
+        body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_p": 0.95}
+        req = urllib.request.Request(API, json.dumps(body).encode(), {"Content-Type": "application/json"})
+        try:
+            out = json.load(urllib.request.urlopen(req, timeout=180))["choices"][0]["message"]["content"]
+            return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+        except urllib.error.HTTPError as e:
+            other = loaded_model() if attempt == 0 else None
+            if other and other != MODEL:     # model name wrong or not loaded: use the one that is loaded
+                print(f"  model '{MODEL}' not available ({e.code}); using loaded model '{other}'")
+                MODEL = other
+                continue
+            raise
 
 def speak(text):
     """Make the voice file and return its web address."""
