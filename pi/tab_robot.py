@@ -221,6 +221,114 @@ def pi_camera_photo():
     subprocess.run(["fswebcam", "-q", "-r", "1280x720", "--no-banner", "/tmp/look.jpg"])
     return "data:image/jpeg;base64," + base64.b64encode(open("/tmp/look.jpg", "rb").read()).decode()
 
+# ---------- homework checking (Logitech webcam on the Pi looks down at the worksheet) ----------
+HW_PHOTO = "/tmp/homework.jpg"
+HW_START = re.compile(r"\b(check|mark|correct|look at)\b.*\b(home ?work|worksheet|work ?sheet|my work|my answers?)\b|\bhomework (check|time)\b", re.I)
+HW_STOP = re.compile(r"\b(stop|finish|end|done with|no more)\b.*\b(home ?work|checking)\b", re.I)
+HW = {"active": False, "items": [], "wrong": [], "idx": 0, "hints": 0, "photo": 0, "child": None, "done": False}
+
+def hw_model():
+    return settings().get("homework_model") or MODEL
+
+def nums(t):
+    return set(re.findall(r"\d+(?:[./]\d+)?", str(t).replace(",", "")))
+
+def hw_snapshot():
+    cur = None
+    if HW["active"] and HW["idx"] < len(HW["wrong"]):
+        it = HW["wrong"][HW["idx"]]
+        cur = {"n": it.get("n"), "question": it.get("question"), "answer": it.get("answer"),
+               "hints": (it.get("hints") or [])[:HW["hints"]],
+               "solution": it.get("solution") if it.get("_shown_solution") else None,
+               "can_solve": HW["hints"] >= min(3, len(it.get("hints") or []))}
+    return {"active": HW["active"], "done": HW["done"], "photo": HW["photo"], "current": cur,
+            "items": [{"n": i.get("n"), "answer": i.get("answer"), "status": i.get("_status", i.get("status"))} for i in HW["items"]]}
+
+def hw_log(it, fixed):
+    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "child": HW["child"], "n": it.get("n"), "question": it.get("question"),
+             "answer": it.get("answer"), "status": it.get("status"), "topic": it.get("topic"), "mistake": it.get("mistake"),
+             "hints_used": HW["hints"], "fixed": fixed}
+    with open(os.path.join(HOME, "homework_log.jsonl"), "a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+def hw_present():
+    if HW["idx"] >= len(HW["wrong"]):
+        HW["active"], HW["done"] = False, True
+        return "That's all of them. Fix them in your book, then say check my homework again and I'll look."
+    it = HW["wrong"][HW["idx"]]; HW["hints"] = 0
+    if it.get("status") == "blank" or not it.get("answer"):
+        return f"Question {it.get('n')} isn't done yet. {it.get('question')}. Have a go, or say hint if you need help."
+    return (f"Question {it.get('n')}. {it.get('question')}. You wrote {it.get('answer')}. That's not quite right. "
+            "Can you check it again? Say hint if you need help.")
+
+def hw_start(text=""):
+    HW.update(active=False, done=False, items=[], wrong=[], idx=0, hints=0,
+              child=next((p for p in PROFILES if p.lower() in text.lower()), HW.get("child")))
+    subprocess.run(["fswebcam", "-q", "-r", "1280x720", "-S", "10", "--no-banner", HW_PHOTO])
+    HW["photo"] += 1
+    img = "data:image/jpeg;base64," + base64.b64encode(open(HW_PHOTO, "rb").read()).decode()
+    prompt = ("This is a photo of a primary school child's homework. For EVERY question on the page: "
+              "1) read the question and the child's handwritten answer exactly as written, "
+              "2) solve the question yourself carefully, 3) compare. Do not guess unreadable answers.\n"
+              'Return ONLY a JSON list: [{"n": 1, "question": "full question text", "answer": "child\'s answer as written, or empty", '
+              '"confidence": "high or low", "status": "correct | incorrect | partial | blank", "correct_answer": "...", '
+              '"topic": "short topic", "mistake": "short description, or empty", '
+              '"hints": ["level 1: ask the child to recheck one specific part", "level 2: a guiding question", '
+              '"level 3: explain the idea without the final answer"], "solution": "step-by-step solution in 2 to 4 short sentences"}]\n'
+              "Hints must NEVER contain the final answer. Use simple words a primary school child understands.")
+    global MODEL
+    keep = MODEL; MODEL = hw_model()
+    try:
+        out = ask([{"role": "user", "content": [{"type": "text", "text": prompt},
+                                                {"type": "image_url", "image_url": {"url": img}}]}], 6000, temperature=0.2)
+    finally:
+        MODEL = keep
+    items = [i for i in json.loads(re.search(r"\[.*\]", out, re.S).group(0)) if isinstance(i, dict) and i.get("question")]
+    if not items:
+        return "I couldn't read the page. Put the whole page under the camera with good light, then say check my homework again."
+    HW["items"] = items
+    HW["wrong"] = [i for i in items if i.get("status") != "correct"]
+    for i in items:
+        if i.get("status") == "correct": hw_log(i, None)
+    unsure = [str(i.get("n")) for i in items if i.get("confidence") == "low"]
+    note = (f" I wasn't sure I read question {', '.join(unsure)} properly, so tell me if I got it wrong." if unsure else "")
+    if not HW["wrong"]:
+        HW["done"] = True
+        return f"Wow, all {len(items)} are correct! Great job!" + note
+    HW["active"] = True
+    return f"You got {len(items) - len(HW['wrong'])} out of {len(items)} correct.{note} Let's look at the ones to fix. " + hw_present()
+
+def hw_command(text):
+    t = text.lower().strip()
+    it = HW["wrong"][HW["idx"]]
+    hints = it.get("hints") or []
+    if HW_STOP.search(t) or t == "stop":
+        HW["active"] = False
+        return "Okay, we'll stop here. Good effort today!"
+    if re.search(r"\b(repeat|again what|say again|what is the question)\b", t):
+        return f"Question {it.get('n')}. {it.get('question')}"
+    if re.search(r"\b(hint|help|stuck|don'?t know|clue)\b", t):
+        if HW["hints"] < len(hints):
+            HW["hints"] += 1
+            return hints[HW["hints"] - 1]
+        return "You've used all my hints. Say show me the solution if you need it."
+    if re.search(r"^(ok(ay)?[ ,]*)?(next|skip)\b|\b(next question|skip (it|this|this one))\b", t):
+        hw_log(it, False); HW["idx"] += 1
+        return hw_present()
+    if re.search(r"\b(solution|answer|explain|show me how|how to)\b", t) and not nums(t):
+        if HW["hints"] >= min(3, len(hints)):
+            it["_shown_solution"] = True
+            return (it.get("solution") or "") + " Now write it in your book, then say next."
+        HW["hints"] += 1
+        return "Let's try a hint first. " + (hints[HW["hints"] - 1] if HW["hints"] <= len(hints) else "")
+    given = nums(t)
+    if given:
+        if nums(it.get("correct_answer")) & given:
+            it["_status"] = "fixed"; hw_log(it, True); HW["idx"] += 1
+            return "Yes! That's correct. Well done! Write it in your book. " + hw_present()
+        return "Not yet. Have another try, or say hint for help."
+    return "Tell me your new answer, or say hint, next, or stop homework."
+
 LAST_CHAT = [0.0]
 def chat(text):
     with LOCK:
@@ -264,6 +372,8 @@ class Web(BaseHTTPRequestHandler):
     def body(self):
         return self.rfile.read(int(self.headers.get("Content-Length", 0)))
     def do_GET(self):
+        if self.path.startswith("/hw/photo.jpg") and os.path.exists(HW_PHOTO):
+            return self.send(200, open(HW_PHOTO, "rb").read(), "image/jpeg")
         if self.path.startswith("/audio/"):
             name = os.path.basename(self.path.split("?")[0])
             p = os.path.join(AUDIO_DIR, name)
@@ -277,6 +387,15 @@ class Web(BaseHTTPRequestHandler):
                 text = hear(self.body())
                 if not text: return self.send(200, {"heard": ""})
                 print("Child:", text)
+                if HW_START.search(text):
+                    if any(p.lower() in text.lower() for p in PROFILES):
+                        HW["child"] = next(p for p in PROFILES if p.lower() in text.lower())
+                    reply = "Okay! Put your homework flat under my camera and keep it still. Let me check."
+                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "homework_start": True})
+                if HW["active"]:
+                    reply = hw_command(text)
+                    print("Robot:", reply)
+                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "hw": hw_snapshot()})
                 if WATCH.get("on") and WATCH_STOP.search(text):
                     WATCH["on"] = False
                     reply = "Okay, I stopped watching."
@@ -316,6 +435,15 @@ class Web(BaseHTTPRequestHandler):
             elif self.path == "/watch_stop":
                 WATCH["on"] = False
                 reply, text = "Okay, I stopped watching.", ""
+            elif self.path == "/homework":
+                text = ""
+                reply = hw_start()
+                print("Robot:", reply)
+                return self.send(200, {"heard": "", "reply": reply, "audio": speak(reply), "hw": hw_snapshot()})
+            elif self.path == "/hw_cmd":
+                cmd = json.loads(self.body() or b"{}").get("cmd", "")
+                reply = hw_command(cmd) if HW["active"] else "There's no homework open right now. Say check my homework."
+                return self.send(200, {"heard": "", "reply": reply, "audio": speak(reply), "hw": hw_snapshot()})
             elif self.path == "/hello":
                 reply, text = "Hello! I'm ready. Talk to me!", ""
             else:

@@ -5,12 +5,19 @@
 html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;font-family:system-ui,Roboto,sans-serif}
 canvas{display:block;width:100vw;height:100vh}
 #say{position:fixed;left:5%;right:5%;bottom:4%;color:#bff;text-align:center;font-size:4.2vmin;line-height:1.3;text-shadow:0 0 10px #0ff8;opacity:0;transition:opacity .3s}
+#hw{position:fixed;left:3%;right:3%;bottom:3%;max-height:58%;overflow:auto;background:#0b1a1fee;border:1px solid #1e4a55;border-radius:2.5vmin;padding:2.5vmin;color:#dff;font-size:3.2vmin;display:none}
+#hw .qs{display:flex;flex-wrap:wrap;gap:1.2vmin;margin:1.5vmin 0}#hw .q{padding:.8vmin 1.6vmin;border-radius:1.5vmin;background:#123;border:1px solid #2a5}
+#hw .q.wrong,#hw .q.incorrect,#hw .q.partial,#hw .q.blank{border-color:#d9822b}#hw .q.fixed{border-color:#3a7bd5}
+#hw .hint{background:#2a2410;border-left:.8vmin solid #f2b631;padding:1.2vmin 1.6vmin;margin-top:1.2vmin;border-radius:1vmin}
+#hw .sol{background:#10223a;border-left:.8vmin solid #3a7bd5;padding:1.2vmin 1.6vmin;margin-top:1.2vmin;border-radius:1vmin}
+#hw .btns{display:flex;gap:1.5vmin;margin-top:2vmin;flex-wrap:wrap}#hw button{flex:1;font:inherit;padding:2vmin;border-radius:1.8vmin;border:0;background:#1e6b5a;color:#fff;min-width:22vmin}
+#hw button.alt{background:#2c3a40}#hw button:disabled{opacity:.35}#hw img{max-width:100%;max-height:28vh;border-radius:1.5vmin;display:block;margin:0 auto 1vmin}
 #heard{position:fixed;left:5%;right:5%;top:3%;color:#6aa;text-align:center;font-size:3vmin}
 #start{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#5ff;font-size:6vmin;background:#000c;gap:2vmin}
 #start small{font-size:3vmin;color:#7aa;max-width:80%;text-align:center}
 video{display:none}
 </style></head><body>
-<canvas id="c"></canvas><div id="heard"></div><div id="say"></div><video id="v" playsinline muted></video>
+<canvas id="c"></canvas><div id="heard"></div><div id="hw"></div><div id="say"></div><video id="v" playsinline muted></video>
 <div id="start">👋 Tap to wake me up<small id="why"></small></div>
 <script>
 const c=document.getElementById('c'),x=c.getContext('2d'),sayEl=document.getElementById('say'),heardEl=document.getElementById('heard');
@@ -77,6 +84,8 @@ async function send(chunks){
       const r2=await post('/look',JSON.stringify({text:r.heard,images:imgs}),'application/json');await play(r2.audio,r2.reply)}
     else await play(r.audio,r.reply);
     if(r.watch)startWatch(r.watch);
+    if(r.hw)showHw(r.hw);
+    if(r.homework_start)await runHomework();
     if(r.watch_stop)stopWatch(false);
   }catch(e){heardEl.textContent='⚠️ cannot reach the robot ('+e.message+')'}
   mode='idle';busy=false;pre=[];loud=0}
@@ -86,6 +95,24 @@ async function photos(n){
   for(let i=0;i<n;i++){cv.width=640;cv.height=Math.round(640*video.videoHeight/Math.max(1,video.videoWidth));
     cv.getContext('2d').drawImage(video,0,0,cv.width,cv.height);out.push(cv.toDataURL('image/jpeg',.75));if(i<n-1)await new Promise(r=>setTimeout(r,700))}
   return out}
+/* ---------- homework ---------- */
+const hwEl=document.getElementById('hw');
+function showHw(h){
+  if(!h||(!h.active&&!h.done)){hwEl.style.display='none';return}
+  const q=h.items.map(i=>`<span class="q ${i.status}">${i.status==='correct'?'✅':i.status==='fixed'?'🔵':'❌'} Q${i.n}: ${esc(i.answer||'—')}</span>`).join('');
+  let cur='';
+  if(h.current){const c=h.current;cur=`<div><b>Question ${c.n}</b>: ${esc(c.question)}<br><span style="color:#fb8">You wrote: ${esc(c.answer||'(blank)')}</span></div>`+
+    c.hints.map((t,i)=>`<div class="hint">💡 Hint ${i+1}: ${esc(t)}</div>`).join('')+(c.solution?`<div class="sol">📘 ${esc(c.solution)}</div>`:'')+
+    `<div class="btns"><button onclick="hwCmd('hint')">💡 Hint</button><button class="alt" ${c.can_solve?'':'disabled'} onclick="hwCmd('show me the solution')">📘 Solution</button><button class="alt" onclick="hwCmd('next')">➡️ Next</button><button class="alt" onclick="hwCmd('stop homework')">✖ Stop</button></div>`}
+  else cur=`<div class="btns"><button onclick="runHomework()">📷 Check again</button><button class="alt" onclick="hwEl.style.display='none'">✖ Close</button></div>`;
+  hwEl.innerHTML=(h.photo?`<img src="${PI}/hw/photo.jpg?v=${h.photo}">`:'')+`<div class="qs">${q}</div>`+cur;hwEl.style.display='block'}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function runHomework(){busy=true;mode='looking';heardEl.textContent='📷 checking your homework… (this can take a minute)';
+  try{const r=await post('/homework','{}','application/json');mode='thinking';showHw(r.hw);heardEl.textContent='';await play(r.audio,r.reply)}
+  catch(e){heardEl.textContent='⚠️ homework check failed ('+e.message+')'}mode='idle';busy=false}
+async function hwCmd(c){if(busy)return;busy=true;mode='thinking';
+  try{const r=await post('/hw_cmd',JSON.stringify({cmd:c}),'application/json');showHw(r.hw);await play(r.audio,r.reply)}catch(e){}mode='idle';busy=false}
+
 /* ---------- sleep watch ---------- */
 async function startWatch(w){watching=w;alarm=false;heardEl.textContent=w.kind==='screen'?'👀 watching screen time':'👀 watching '+w.name+' sleep…';
   try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}
@@ -121,7 +148,7 @@ st.onclick=async()=>{
   const src=ac.createMediaStreamSource(stream);proc=ac.createScriptProcessor(2048,1,1);proc.onaudioprocess=onAudio;
   const mute=ac.createGain();mute.gain.value=0;src.connect(proc);proc.connect(mute);mute.connect(ac.destination);
   st.style.display='none';mode='idle'};
-document.body.addEventListener('click',e=>{if(e.target===st)return;
+document.body.addEventListener('click',e=>{if(e.target===st||hwEl.contains(e.target))return;
   if(alarm){stopWatch(true);return}            // tap = "I'm here", stops the alarm
   happyUntil=performance.now()+1800});
 </script></body></html>

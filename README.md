@@ -37,6 +37,14 @@ Your own choices go in `~/robot/robot_settings.json` (never overwritten), for ex
 {"model": "gemma-3-12b-it-qat", "voice": "en-US-AnaNeural", "ntfy_topic": "..."}
 ```
 
+## Homework checking
+
+Two cameras: the **Logitech webcam on the Pi** looks down at the worksheet; the **Tab camera** watches the kids.
+Say *"check my homework"*: the robot photographs the page with the Logitech camera, reads and marks every question,
+then goes through the wrong ones with hints (never the answer first). Say "hint", "next", your new answer (e.g. "it's 48"),
+"show me the solution" (after 3 hints) or "stop homework" - or tap the buttons on the Tab.
+Results are logged in `~/robot/homework_log.jsonl`. Model: the robot's model, or `"homework_model"` in robot_settings.json.
+
 ## Sleep watch
 
 Say: *"Monitor if Jacob is sleeping"* (or "watch Jacob sleep").
