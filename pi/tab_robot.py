@@ -230,7 +230,8 @@ HW_STOP = re.compile(r"\b(stop|finish|end|done with|no more)\b.*\b(home ?work|ch
 HW = {"active": False, "items": [], "wrong": [], "idx": 0, "hints": 0, "photo": 0, "child": None, "done": False}
 
 def hw_model():
-    return settings().get("homework_model") or MODEL
+    # Qwen3-VL reads handwriting more reliably than Gemma; falls back to the loaded model if it isn't available
+    return settings().get("homework_model") or "qwen/qwen3-vl-8b"
 
 def nums(t):
     return set(re.findall(r"\d+(?:[./]\d+)?", str(t).replace(",", "")))
@@ -263,31 +264,112 @@ def hw_present():
     return (f"Question {it.get('n')}. {it.get('question')}. You wrote {it.get('answer')}. That's not quite right. "
             "Can you check it again? Say hint if you need help.")
 
+def prepare_page(path):
+    """Find the worksheet (the big bright paper) in the photo, crop to it, enlarge it and darken faint pencil.
+    Returns (jpeg bytes, fraction of the photo the paper covers)."""
+    try:
+        from PIL import Image, ImageOps, ImageFilter
+    except ImportError:
+        return open(path, "rb").read(), None
+    im = Image.open(path).convert("RGB")
+    small = im.convert("L").resize((320, int(320 * im.height / im.width)))
+    w, h = small.size
+    px = small.load()
+    vals = sorted(small.getdata())
+    thr = max(150, vals[int(len(vals) * 0.7)])
+    seen = bytearray(w * h); best = None
+    for y0 in range(0, h, 4):                       # largest connected bright area = the paper
+        for x0 in range(0, w, 4):
+            if seen[y0 * w + x0] or px[x0, y0] < thr: continue
+            stack = [(x0, y0)]; seen[y0 * w + x0] = 1; n = 0; x1 = x2 = x0; y1 = y2 = y0
+            while stack:
+                x, y = stack.pop(); n += 1
+                x1, x2, y1, y2 = min(x1, x), max(x2, x), min(y1, y), max(y2, y)
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if 0 <= nx < w and 0 <= ny < h and not seen[ny * w + nx] and px[nx, ny] >= thr - 25:
+                        seen[ny * w + nx] = 1; stack.append((nx, ny))
+            if not best or n > best[0]: best = (n, x1, y1, x2, y2)
+    frac = None
+    if best and best[0] > w * h * 0.02:
+        n, x1, y1, x2, y2 = best
+        frac = n / (w * h)
+        sx = im.width / w; pad = 6
+        im = im.crop((max(0, (x1 - pad) * sx), max(0, (y1 - pad) * sx), min(im.width, (x2 + pad) * sx), min(im.height, (y2 + pad) * sx)))
+    if im.width < 1400:                              # enlarge small crops so the model sees bigger digits
+        f = 1400 / im.width
+        im = im.resize((int(im.width * f), int(im.height * f)), Image.LANCZOS)
+    im = ImageOps.autocontrast(ImageOps.grayscale(im), cutoff=2).filter(ImageFilter.SHARPEN).convert("RGB")
+    im.save(HW_PHOTO, quality=90)                    # the Tab shows exactly what the model saw
+    return open(HW_PHOTO, "rb").read(), frac
+
+ARITH = re.compile(r"^\s*-?\d+(\.\d+)?(\s*[-+*/]\s*-?\d+(\.\d+)?)+\s*$")
+def compute(question):
+    """Exact answer for plain sums like '6 + 6' or '12 x 3' (None if it isn't one)."""
+    q = str(question).split("=")[0]
+    q = re.sub(r"^\s*\(?\d+[.)]\s+", "", q)          # drop a question number like "4." or "4)"
+    q = q.replace("×", "*").replace("x", "*").replace("X", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
+    if not ARITH.match(q): return None
+    try:
+        v = eval(q, {"__builtins__": {}}, {})
+    except Exception:
+        return None
+    return str(int(v)) if float(v).is_integer() else str(round(v, 2))
+
 def hw_start(text=""):
     HW.update(active=False, done=False, items=[], wrong=[], idx=0, hints=0,
               child=next((p for p in PROFILES if p.lower() in text.lower()), HW.get("child")))
-    subprocess.run(["fswebcam", "-q", "-r", "1280x720", "-S", "10", "--no-banner", HW_PHOTO])
+    raw = "/tmp/homework_raw.jpg"
+    subprocess.run(["fswebcam", "-q", "-r", "1280x720", "-S", "10", "--no-banner", raw])
+    jpg, frac = prepare_page(raw)
     HW["photo"] += 1
-    img = "data:image/jpeg;base64," + base64.b64encode(open(HW_PHOTO, "rb").read()).decode()
-    prompt = ("This is a photo of a primary school child's homework. For EVERY question on the page: "
-              "1) read the question and the child's handwritten answer exactly as written, "
-              "2) solve the question yourself carefully, 3) compare. Do not guess unreadable answers.\n"
-              'Return ONLY a JSON list: [{"n": 1, "question": "full question text", "answer": "child\'s answer as written, or empty", '
-              '"confidence": "high or low", "status": "correct | incorrect | partial | blank", "correct_answer": "...", '
-              '"topic": "short topic", "mistake": "short description, or empty", '
-              '"hints": ["level 1: ask the child to recheck one specific part", "level 2: a guiding question", '
-              '"level 3: explain the idea without the final answer"], "solution": "step-by-step solution in 2 to 4 short sentences"}]\n'
-              "Hints must NEVER contain the final answer. Use simple words a primary school child understands.")
+    if frac is not None and frac < 0.10:
+        return ("The page looks too small to me. Please move the camera closer, right above the page, "
+                "so the paper fills most of the picture. Then say check my homework again.")
+    img = "data:image/jpeg;base64," + base64.b64encode(jpg).decode()
     global MODEL
     keep = MODEL; MODEL = hw_model()
     try:
-        out = ask([{"role": "user", "content": [{"type": "text", "text": prompt},
-                                                {"type": "image_url", "image_url": {"url": img}}]}], 6000, temperature=0.2)
+        # Step 1: only READ the page (no solving), and admit when it can't
+        read_prompt = ("This is a photo of a child's homework page. Copy exactly what is written; do NOT solve or correct anything. "
+                       "List every numbered question with the child's handwritten answer. Read carefully digit by digit. "
+                       "If you cannot read the page clearly, return {\"readable\": false, \"items\": []}. Never invent questions.\n"
+                       'Return ONLY JSON: {"readable": true, "items": [{"n": 1, "question": "e.g. 2 + 1", "answer": "the child\'s answer, or empty", '
+                       '"confidence": "high or low"}]}')
+        out = ask([{"role": "user", "content": [{"type": "text", "text": read_prompt},
+                                                {"type": "image_url", "image_url": {"url": img}}]}], 2500, temperature=0.0)
+        data = json.loads(re.search(r"\{.*\}", out, re.S).group(0))
+        items = [i for i in data.get("items", []) if isinstance(i, dict) and str(i.get("question", "")).strip()]
+        if not data.get("readable", True) or not items:
+            return ("I can't read the page clearly. Put the page flat right under the camera with good light, "
+                    "and press a bit harder with the pencil if it's very light. Then say check my homework again.")
+        # Step 2: plain sums are checked exactly by the Pi; the AI only marks other questions and writes the hints
+        for i in items:
+            exact = compute(i.get("question"))
+            if exact is not None:
+                i["correct_answer"] = exact
+                ans = re.findall(r"-?\d+(?:\.\d+)?", str(i.get("answer", "")))
+                i["status"] = "blank" if not ans else ("correct" if ans[-1] == exact else "incorrect")
+        need = [{"n": i.get("n"), "question": i.get("question"), "answer": i.get("answer"),
+                 "correct_answer": i.get("correct_answer"), "status": i.get("status")} for i in items if i.get("status") != "correct"]
+        if need:
+            mark_prompt = ("You are a patient primary school tutor. For each question below: if correct_answer is given it is CERTAIN, use it; "
+                           "otherwise solve the question carefully and decide the status. Then write hints.\n" + json.dumps(need) + "\n"
+                           'Return ONLY a JSON list in the same order: [{"n": 1, "status": "correct | incorrect | partial | blank", '
+                           '"correct_answer": "...", "topic": "short topic", "mistake": "short description, or empty", '
+                           '"hints": ["level 1: ask the child to recheck one specific part", "level 2: a guiding question", '
+                           '"level 3: explain the idea without the final answer"], "solution": "step-by-step solution in 2 to 3 short sentences"}]\n'
+                           "Hints must NEVER contain the final answer. Use simple words a young child understands.")
+            marks = json.loads(re.search(r"\[.*\]", ask([{"role": "user", "content": mark_prompt}], 3000, temperature=0.2), re.S).group(0))
+            by_n = {str(m.get("n")): m for m in marks if isinstance(m, dict)}
+            for i in items:
+                m = by_n.get(str(i.get("n")))
+                if not m: continue
+                exact = i.get("status") if compute(i.get("question")) is not None else None
+                i.update({k: m.get(k) for k in ("topic", "mistake", "hints", "solution")})
+                if exact is None:
+                    i.update(status=m.get("status"), correct_answer=m.get("correct_answer"))
     finally:
         MODEL = keep
-    items = [i for i in json.loads(re.search(r"\[.*\]", out, re.S).group(0)) if isinstance(i, dict) and i.get("question")]
-    if not items:
-        return "I couldn't read the page. Put the whole page under the camera with good light, then say check my homework again."
     HW["items"] = items
     HW["wrong"] = [i for i in items if i.get("status") != "correct"]
     for i in items:
