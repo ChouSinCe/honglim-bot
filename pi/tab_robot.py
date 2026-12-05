@@ -2,7 +2,7 @@
 # The Pi does the hearing (Whisper), the voice (edge-tts) and talks to the AI on the PC.
 #   run:  ~/robot/venv/bin/python ~/honglim-bot/pi/tab_robot.py
 #   Tab:  open http://<pi-ip>:8081 in Chrome (see the setup notes for the one-time Chrome flag)
-import base64, io, json, os, re, subprocess, threading, time, urllib.request, uuid, wave
+import base64, io, json, os, re, subprocess, threading, time, urllib.parse, urllib.request, uuid, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 from faster_whisper import WhisperModel
@@ -11,6 +11,9 @@ from faster_whisper import WhisperModel
 API = "https://honglim-pc.tail9a44c6.ts.net/v1/chat/completions"
 MODEL = "qwen/qwen3-vl-8b"          # one model for chatting and seeing
 VOICE = "en-US-AnaNeural"
+# Hearing: the PC's bigger, more accurate speech model (Local AI); the Pi's small one is the backup.
+STT_URL = "https://honglim-pc.tail9a44c6.ts.net:8443/api/transcribe"
+HINTS = "Honglim Bot, Jacob, Joey, Daddy, Mummy, homework, Singapore."
 PORT = 8081
 ALLOWED_ORIGINS = {"https://chousince.github.io"}   # the GitHub Pages copy of the robot page
 HOME = os.path.expanduser("~/robot")
@@ -102,9 +105,23 @@ def to_float16k(wav_bytes):
         a = np.interp(np.linspace(0, len(a), int(len(a) * 16000 / rate), endpoint=False), np.arange(len(a)), a).astype(np.float32)
     return a
 
+def hear_on_pc(wav_bytes):
+    q = urllib.parse.urlencode({"lang": "en", "prompt": HINTS})
+    req = urllib.request.Request(STT_URL + "?" + q, wav_bytes, {"Content-Type": "audio/wav"})
+    r = json.load(urllib.request.urlopen(req, timeout=20))
+    if not r.get("ok"):
+        raise RuntimeError(r.get("error"))
+    print(f"  (heard on PC in {r.get('seconds')} s)")
+    return r.get("text", "")
+
 def hear(wav_bytes):
-    segs = ears.transcribe(to_float16k(wav_bytes), beam_size=1, vad_filter=True, language="en")[0]
-    text = " ".join(s.text for s in segs).strip()
+    try:
+        text = hear_on_pc(wav_bytes)
+    except Exception as e:
+        print("  (PC hearing not available, using the Pi:", e, ")")
+        segs = ears.transcribe(to_float16k(wav_bytes), beam_size=3, vad_filter=True, language="en",
+                               initial_prompt=HINTS, condition_on_previous_text=False)[0]
+        text = " ".join(s.text for s in segs).strip()
     return "" if text.strip(" .!?,").lower() in NOISE else text
 
 def ask(messages, max_tokens=300, temperature=0.9):
