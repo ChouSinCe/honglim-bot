@@ -28,12 +28,14 @@ Uses the existing `~/robot/venv` (faster-whisper, edge-tts, piper) from the robo
 
 ## Updating
 
-```sh
-cd ~/honglim-bot && git pull
-systemctl --user restart tab-robot      # if installed as a service
-```
+Automatic: the Pi checks GitHub every 10 minutes and restarts the robot when there is a new version
+(installed by `pi/install_service.sh`). To update right away: `sh ~/honglim-bot/pi/auto_update.sh`
 
-The page itself updates automatically from GitHub Pages.
+Your own choices go in `~/robot/robot_settings.json` (never overwritten), for example:
+
+```json
+{"model": "gemma-3-12b-it-qat", "voice": "en-US-AnaNeural", "ntfy_topic": "..."}
+```
 
 ## Sleep watch
 

@@ -16,8 +16,28 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 UNIT
+cat > ~/.config/systemd/user/honglim-update.service << UNIT
+[Unit]
+Description=Update Honglim Bot from GitHub
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh $HOME/honglim-bot/pi/auto_update.sh
+UNIT
+cat > ~/.config/systemd/user/honglim-update.timer << UNIT
+[Unit]
+Description=Check GitHub for robot updates every 10 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
+UNIT
 sudo loginctl enable-linger "$USER"
 systemctl --user daemon-reload
 systemctl --user disable --now robot 2>/dev/null || true
 systemctl --user enable --now tab-robot
-echo "Tab robot will now start on boot. Logs: journalctl --user -u tab-robot -f"
+systemctl --user enable --now honglim-update.timer
+echo "Tab robot starts on boot and updates itself from GitHub every 10 minutes."

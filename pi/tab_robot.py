@@ -251,6 +251,11 @@ def page():
     return open(PAGE, encoding="utf-8").read()
 
 if __name__ == "__main__":
+    # personal choices (model, voice) live in ~/robot/robot_settings.json, so updates never overwrite them
+    for key in ("MODEL", "VOICE"):
+        if settings().get(key.lower()):
+            globals()[key] = settings()[key.lower()]
+    print("Using model", MODEL, "and voice", VOICE)
     print("Loading ears...")
     ears = WhisperModel("base", device="cpu", compute_type="int8")
     print(f"Robot ready: open http://<pi-ip>:{PORT} on the Tab and tap the screen")
