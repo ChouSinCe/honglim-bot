@@ -37,6 +37,14 @@ Your own choices go in `~/robot/robot_settings.json` (never overwritten), for ex
 {"model": "gemma-3-12b-it-qat", "voice": "en-US-AnaNeural", "ntfy_topic": "..."}
 ```
 
+## Homework time (focus monitor)
+
+Say *"Jacob is starting homework"* or *"homework time"*. The Tab camera checks every 45 seconds what the child is doing.
+If they're on the phone, tablet, games, TV or otherwise off task (twice in a row), the robot tells them to stop and warns
+that it will tell Daddy. If it happens again, it tells them **and** sends an alert to Daddy's phone. Being away from the desk
+for about 5 minutes counts too. Daddy gets a message when homework starts and when it ends ("homework finished"),
+with the number of reminders. Stopping the watch by voice also tells Daddy.
+
 ## Homework checking
 
 Two cameras: the **Logitech webcam on the Pi** looks down at the worksheet; the **Tab camera** watches the kids.

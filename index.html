@@ -114,7 +114,7 @@ async function hwCmd(c){if(busy)return;busy=true;mode='thinking';
   try{const r=await post('/hw_cmd',JSON.stringify({cmd:c}),'application/json');showHw(r.hw);await play(r.audio,r.reply)}catch(e){}mode='idle';busy=false}
 
 /* ---------- sleep watch ---------- */
-async function startWatch(w){watching=w;alarm=false;heardEl.textContent=w.kind==='screen'?'👀 watching screen time':'👀 watching '+w.name+' sleep…';
+async function startWatch(w){watching=w;alarm=false;heardEl.textContent=w.kind==='study'?'📚 homework time – stay focused!':w.kind==='screen'?'👀 watching screen time':'👀 watching '+w.name+' sleep…';
   try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}
   watchTick()}
 function stopWatch(tell){const was=watching;watching=null;alarm=false;if(wakeLock){wakeLock.release().catch(()=>{});wakeLock=null}
@@ -124,7 +124,7 @@ async function watchTick(){
   if(!busy){
     try{const imgs=await photos(1);const r=await post('/watch',JSON.stringify({images:imgs}),'application/json');
       if(r.stopped){stopWatch(false);return}
-      if(!alarm)heardEl.textContent='👀 watching '+watching.name+' – '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})+': '+(r.state||'…');
+      if(!alarm)heardEl.textContent=(watching.kind==='study'?'📚 homework time – ':'👀 watching '+watching.name+' – ')+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})+': '+(r.state||'…');
       if(r.remind){busy=true;await play(r.audio,r.reply);busy=false;mode='idle'}
       if(r.alarm){alarm=true;heardEl.textContent='🚨 '+watching.name+' is awake! Tap the screen to stop the alarm';busy=true;
         for(let i=0;i<3&&alarm;i++)await play(r.audio,r.reply);busy=false;mode='idle'}

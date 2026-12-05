@@ -115,6 +115,8 @@ def check_sleep(image):
                                             {"type": "image_url", "image_url": {"url": image}}]}], 200, temperature=0.1)
     return json.loads(re.search(r"\{.*\}", out, re.S).group(0))
 def watch_step(image):
+    if WATCH.get("kind") == "study":
+        return study_step(image)
     if WATCH.get("kind") == "screen":
         return screen_step(image)
     seen = check_sleep(image)
@@ -329,6 +331,74 @@ def hw_command(text):
         return "Not yet. Have another try, or say hint for help."
     return "Tell me your new answer, or say hint, next, or stop homework."
 
+# ---------- homework-time focus monitor (Tab camera watches the child while they do homework) ----------
+STUDY_START = re.compile(r"\b(start|begin|starting|time for|time to do|going to do|let'?s do)\b.*\bhome ?work\b|\bhome ?work time\b", re.I)
+STUDY_END = re.compile(r"\b(finish(ed)?|done|end|stop|completed?)\b.*\bhome ?work\b|\bhome ?work\b.*\b(finish(ed)?|done|over)\b", re.I)
+ON_TASK = {"writing", "reading", "homework", "thinking"}
+OFF_TASK = {"phone", "tablet", "game", "tv", "playing", "drawing", "talking", "sleeping", "other"}
+DOING = {"phone": "playing with the phone", "tablet": "playing with the tablet", "game": "playing games", "tv": "watching TV",
+         "playing": "playing", "drawing": "drawing instead of doing homework", "talking": "chatting",
+         "sleeping": "sleeping", "other": "not doing homework", "away": "away from your homework"}
+
+def start_study(text):
+    name = next((p for p in PROFILES if p.lower() in text.lower()), HW.get("child") or "the child")
+    WATCH.clear()
+    WATCH.update(on=True, kind="study", name=name, started=time.time(), off=0, away=0, warnings=0, alerts=0,
+                 last_warn=0, last_alert=0, last="", on_task=0, checks=0)
+    return name
+
+def check_study(image):
+    prompt = ("This photo is from a camera facing a child who should be doing homework at a desk. Reply ONLY with JSON: "
+              '{"child_visible": true or false, "activity": "writing | reading | homework | thinking | phone | tablet | game | tv | '
+              'playing | drawing | talking | sleeping | other"}. "phone" = using a mobile phone, "tablet" = using a tablet or iPad, '
+              '"homework" = working on a worksheet or book. Choose the main activity.')
+    out = ask([{"role": "user", "content": [{"type": "text", "text": prompt},
+                                            {"type": "image_url", "image_url": {"url": image}}]}], 200, temperature=0.1)
+    return json.loads(re.search(r"\{.*\}", out, re.S).group(0))
+
+def study_step(image):
+    if HW.get("active"):                       # busy going through corrections with the robot = on task
+        return {"state": "checking homework"}
+    seen = check_study(image)
+    act = str(seen.get("activity", "other")).lower()
+    if not seen.get("child_visible"): act = "away"
+    WATCH["checks"] += 1
+    name, now = WATCH["name"], time.time()
+    who = name if name != "the child" else ""
+    if act in ON_TASK:
+        WATCH["off"] = WATCH["away"] = 0; WATCH["on_task"] += 1
+    elif act == "away":
+        WATCH["away"] += 1
+    else:
+        WATCH["off"] += 1; WATCH["last"] = act
+    print(time.strftime("%H:%M"), "homework watch:", act, f"off={WATCH['off']} away={WATCH['away']} warnings={WATCH['warnings']}")
+    res = {"state": "focused" if act in ON_TASK else act}
+    # off task for 2 checks in a row (about 1.5 minutes), or away for about 5 minutes
+    trouble = WATCH["off"] >= 2 or WATCH["away"] >= 6
+    if not trouble or now - max(WATCH["last_warn"], WATCH["last_alert"]) < 120:
+        return res
+    doing = DOING.get("away" if WATCH["away"] >= 6 else WATCH["last"], "not doing homework")
+    WATCH["off"] = WATCH["away"] = 0
+    if WATCH["warnings"] == 0:                  # 1st time: tell the child
+        WATCH["warnings"] = 1; WATCH["last_warn"] = now
+        msg = (f"{who}, " if who else "") + f"I can see you're {doing}. Please stop and go back to your homework now. " \
+              "If I see it again, I'll have to tell Daddy."
+    else:                                       # 2nd time and after: tell the child AND alert Daddy
+        WATCH["alerts"] += 1; WATCH["last_alert"] = now
+        msg = (f"{who}, " if who else "") + f"you're {doing} again. I'm letting Daddy know now. Please get back to your homework."
+        alert_phone(f"{name} - homework focus", f"Honglim Bot: during homework {name} was {doing} again after a reminder "
+                                                f"({time.strftime('%H:%M')}).")
+    res.update(remind=True, reply=msg, audio=speak(msg))
+    return res
+
+def end_study(reason="finished"):
+    if WATCH.get("kind") != "study" or not WATCH.get("on"):
+        return
+    WATCH["on"] = False
+    mins = int((time.time() - WATCH["started"]) / 60)
+    alert_phone(f"{WATCH['name']} - homework {reason}",
+                f"Honglim Bot: homework session {reason} after {mins} min. Reminders: {WATCH['warnings']}, alerts to you: {WATCH['alerts']}.")
+
 LAST_CHAT = [0.0]
 def chat(text):
     with LOCK:
@@ -387,6 +457,20 @@ class Web(BaseHTTPRequestHandler):
                 text = hear(self.body())
                 if not text: return self.send(200, {"heard": ""})
                 print("Child:", text)
+                if STUDY_END.search(text) and WATCH.get("kind") == "study" and WATCH.get("on"):
+                    HW["active"] = False
+                    end_study("finished")
+                    reply = "Well done for finishing your homework! I've told Daddy. Go take a break."
+                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "watch_stop": True, "hw": hw_snapshot()})
+                if STUDY_START.search(text) and not HW_START.search(text):
+                    name = start_study(text)
+                    who = name if name != "the child" else "you"
+                    reply = (f"Okay, homework time! I'll keep {who} company and make sure {who} stay focused. "
+                             "When you're done, say check my homework, and I'll mark it. Say homework finished at the end."
+                             ).replace(f"make sure {name} stay", f"make sure {name} stays")
+                    alert_phone(f"{name} - homework started", f"Honglim Bot: {name} started homework at {time.strftime('%H:%M')}.")
+                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply),
+                                           "watch": {"name": name, "every": 45, "kind": "study"}})
                 if HW_START.search(text):
                     if any(p.lower() in text.lower() for p in PROFILES):
                         HW["child"] = next(p for p in PROFILES if p.lower() in text.lower())
@@ -399,6 +483,8 @@ class Web(BaseHTTPRequestHandler):
                 if WATCH.get("on") and WATCH_STOP.search(text):
                     WATCH["on"] = False
                     reply = "Okay, I stopped watching."
+                    if WATCH.get("kind") == "study":
+                        WATCH["on"] = True; end_study("stopped early by voice")
                     if WATCH.get("kind") == "screen":     # keep the parent informed
                         alert_phone("Screen-time watch stopped", f"Honglim Bot: the screen-time watch for {WATCH['name']} was stopped by voice.")
                     return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "watch_stop": True})
