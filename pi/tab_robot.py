@@ -261,7 +261,7 @@ def hw_snapshot():
                "solution": it.get("solution") if it.get("_shown_solution") else None,
                "can_solve": HW["hints"] >= min(3, len(it.get("hints") or []))}
     return {"active": HW["active"], "done": HW["done"], "photo": HW["photo"], "current": cur,
-            "items": [{"n": i.get("n"), "answer": i.get("answer"), "status": i.get("_status", i.get("status"))} for i in HW["items"]]}
+            "items": [{"n": i.get("n"), "question": i.get("question"), "answer": i.get("answer"), "status": i.get("_status", i.get("status"))} for i in HW["items"]]}
 
 def hw_log(it, fixed):
     entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "child": HW["child"], "n": it.get("n"), "question": it.get("question"),
@@ -338,7 +338,10 @@ def hw_start(text=""):
     subprocess.run(["fswebcam", "-q", "-r", "1280x720", "-S", "10", "--no-banner", raw])
     jpg, frac = prepare_page(raw)
     HW["photo"] += 1
-    if frac is not None and frac < 0.10:
+    if frac is None:
+        return ("I can't find the paper in the picture. Please put the page right under my homework camera, "
+                "so the paper fills most of the picture. Then say check my homework again.")
+    if frac < 0.10:
         return ("The page looks too small to me. Please move the camera closer, right above the page, "
                 "so the paper fills most of the picture. Then say check my homework again.")
     img = "data:image/jpeg;base64," + base64.b64encode(jpg).decode()
@@ -540,6 +543,11 @@ class Web(BaseHTTPRequestHandler):
     def body(self):
         return self.rfile.read(int(self.headers.get("Content-Length", 0)))
     def do_GET(self):
+        if self.path.startswith("/hw/live.jpg"):
+            subprocess.run(["fswebcam", "-q", "-r", "1280x720", "-S", "3", "--no-banner", "/tmp/hw_live.jpg"])
+            if os.path.exists("/tmp/hw_live.jpg"):
+                return self.send(200, open("/tmp/hw_live.jpg", "rb").read(), "image/jpeg")
+            return self.send(404, {"error": "no camera"})
         if self.path.startswith("/hw/photo.jpg") and os.path.exists(HW_PHOTO):
             return self.send(200, open(HW_PHOTO, "rb").read(), "image/jpeg")
         if self.path.startswith("/audio/"):
@@ -651,7 +659,11 @@ if __name__ == "__main__":
     for key in ("MODEL", "VOICE"):
         if settings().get(key.lower()):
             globals()[key] = settings()[key.lower()]
-    print("Using model", MODEL, "and voice", VOICE)
+    print("Using model", MODEL, "and voice", VOICE, "| homework model", hw_model())
+    try:
+        import PIL  # noqa
+    except ImportError:
+        print("WARNING: the image tool (Pillow) is missing, so homework photos are not cropped. Run: ~/robot/venv/bin/pip install pillow")
     print("Loading ears...")
     ears = WhisperModel("base", device="cpu", compute_type="int8")
     print(f"Robot ready: open http://<pi-ip>:{PORT} on the Tab and tap the screen")
