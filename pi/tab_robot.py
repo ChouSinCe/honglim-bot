@@ -232,14 +232,15 @@ HW = {"active": False, "items": [], "wrong": [], "idx": 0, "hints": 0, "photo": 
 from difflib import SequenceMatcher
 def fix_words(text):
     """Repair common mishearings of key words (e.g. 'home walk', 'whole work' -> 'homework') so commands still work."""
-    words = text.split()
-    out, i = [], 0
+    def like(chunk):
+        j = re.sub(r"[^a-z]", "", "".join(chunk).lower())
+        return 6 <= len(j) <= 11 and SequenceMatcher(None, j, "homework").ratio() >= 0.72
+    words, out, i = text.split(), [], 0
     while i < len(words):
-        for size in (2, 1):
-            chunk = words[i:i + size]
-            joined = re.sub(r"[^a-z]", "", "".join(chunk).lower())
-            if len(chunk) == size and joined and SequenceMatcher(None, joined, "homework").ratio() >= 0.72:
-                out.append("homework"); i += size; break
+        if like(words[i:i + 1]):
+            out.append("homework"); i += 1
+        elif i + 1 < len(words) and not like(words[i + 1:i + 2]) and like(words[i:i + 2]):
+            out.append("homework"); i += 2
         else:
             out.append(words[i]); i += 1
     return " ".join(out)
