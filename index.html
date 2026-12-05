@@ -12,12 +12,13 @@ canvas{display:block;width:100vw;height:100vh}
 #hw .sol{background:#10223a;border-left:.8vmin solid #3a7bd5;padding:1.2vmin 1.6vmin;margin-top:1.2vmin;border-radius:1vmin}
 #hw .btns{display:flex;gap:1.5vmin;margin-top:2vmin;flex-wrap:wrap}#hw button{flex:1;font:inherit;padding:2vmin;border-radius:1.8vmin;border:0;background:#1e6b5a;color:#fff;min-width:22vmin}
 #hw button.alt{background:#2c3a40}#hw button:disabled{opacity:.35}#hw img{max-width:100%;max-height:28vh;border-radius:1.5vmin;display:block;margin:0 auto 1vmin}
+#bar{position:fixed;left:2%;bottom:2%;display:none;gap:1.5vmin;z-index:5}#bar button{font:inherit;font-size:2.6vmin;padding:1.4vmin 2.2vmin;border-radius:5vmin;border:1px solid #1e4a55;background:#0b1a1fcc;color:#bff}
 #heard{position:fixed;left:5%;right:5%;top:3%;color:#6aa;text-align:center;font-size:3vmin}
 #start{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#5ff;font-size:6vmin;background:#000c;gap:2vmin}
 #start small{font-size:3vmin;color:#7aa;max-width:80%;text-align:center}
 video{display:none}
 </style></head><body>
-<canvas id="c"></canvas><div id="heard"></div><div id="hw"></div><div id="say"></div><video id="v" playsinline muted></video>
+<canvas id="c"></canvas><div id="heard"></div><div id="bar"><button onclick="sayCmd('homework time')">📚 Homework time</button><button onclick="sayCmd('check my homework')">📷 Check homework</button><button onclick="sayCmd('homework finished')">✅ Finished</button></div><div id="hw"></div><div id="say"></div><video id="v" playsinline muted></video>
 <div id="start">👋 Tap to wake me up<small id="why"></small></div>
 <script>
 const c=document.getElementById('c'),x=c.getContext('2d'),sayEl=document.getElementById('say'),heardEl=document.getElementById('heard');
@@ -74,10 +75,12 @@ async function post(url,body,type){const r=await fetch(PI+url,{method:'POST',hea
 function play(url,t){return new Promise(res=>{text=t||'';mode='talking';const a=new Audio(PI+url);a.volume=1;
   a.onended=()=>setTimeout(res,300);a.onerror=()=>{heardEl.textContent='🔇 cannot load my voice from the Pi';setTimeout(res,300)};
   a.play().catch(e=>{heardEl.textContent='🔇 cannot play sound ('+e.message+') – tap the screen and check the volume';res()})})}
-async function send(chunks){
+async function send(chunks){return handle(()=>post('/talk',toWav(chunks,ac.sampleRate),'audio/wav'))}
+async function sayCmd(t){if(busy)return;return handle(()=>post('/say',JSON.stringify({text:t}),'application/json'))}
+async function handle(call){
   busy=true;mode='thinking';
   try{
-    const r=await post('/talk',toWav(chunks,ac.sampleRate),'audio/wav');
+    const r=await call();
     if(!r.heard){heardEl.textContent='🎤 (I heard something but could not catch the words)';mode='idle';busy=false;return}
     heardEl.textContent='🎤 '+r.heard;
     if(r.need_photo){const p=play(r.audio,r.reply);mode='looking';const imgs=await photos(r.need_photo);await p;mode='looking';
@@ -147,8 +150,8 @@ st.onclick=async()=>{
   ac=new (window.AudioContext||window.webkitAudioContext)();await ac.resume();
   const src=ac.createMediaStreamSource(stream);proc=ac.createScriptProcessor(2048,1,1);proc.onaudioprocess=onAudio;
   const mute=ac.createGain();mute.gain.value=0;src.connect(proc);proc.connect(mute);mute.connect(ac.destination);
-  st.style.display='none';mode='idle'};
-document.body.addEventListener('click',e=>{if(e.target===st||hwEl.contains(e.target))return;
+  st.style.display='none';document.getElementById('bar').style.display='flex';mode='idle'};
+document.body.addEventListener('click',e=>{if(e.target===st||hwEl.contains(e.target)||document.getElementById('bar').contains(e.target))return;
   if(alarm){stopWatch(true);return}            // tap = "I'm here", stops the alarm
   happyUntil=performance.now()+1800});
 </script></body></html>

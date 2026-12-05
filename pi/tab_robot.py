@@ -225,9 +225,24 @@ def pi_camera_photo():
 
 # ---------- homework checking (Logitech webcam on the Pi looks down at the worksheet) ----------
 HW_PHOTO = "/tmp/homework.jpg"
-HW_START = re.compile(r"\b(check|mark|correct|look at)\b.*\b(home ?work|worksheet|work ?sheet|my work|my answers?)\b|\bhomework (check|time)\b", re.I)
+HW_START = re.compile(r"\b(check|mark|correct|look at)\b.*\b(home ?work|worksheet|work ?sheet|my work|my answers?)\b|\bhomework check\b", re.I)
 HW_STOP = re.compile(r"\b(stop|finish|end|done with|no more)\b.*\b(home ?work|checking)\b", re.I)
 HW = {"active": False, "items": [], "wrong": [], "idx": 0, "hints": 0, "photo": 0, "child": None, "done": False}
+
+from difflib import SequenceMatcher
+def fix_words(text):
+    """Repair common mishearings of key words (e.g. 'home walk', 'whole work' -> 'homework') so commands still work."""
+    words = text.split()
+    out, i = [], 0
+    while i < len(words):
+        for size in (2, 1):
+            chunk = words[i:i + size]
+            joined = re.sub(r"[^a-z]", "", "".join(chunk).lower())
+            if len(chunk) == size and joined and SequenceMatcher(None, joined, "homework").ratio() >= 0.72:
+                out.append("homework"); i += size; break
+        else:
+            out.append(words[i]); i += 1
+    return " ".join(out)
 
 def hw_model():
     # Qwen3-VL reads handwriting more reliably than Gemma; falls back to the loaded model if it isn't available
@@ -535,10 +550,11 @@ class Web(BaseHTTPRequestHandler):
         return self.send(200, page().encode(), "text/html; charset=utf-8")
     def do_POST(self):
         try:
-            if self.path == "/talk":
-                text = hear(self.body())
+            if self.path in ("/talk", "/say"):
+                text = hear(self.body()) if self.path == "/talk" else str(json.loads(self.body() or b"{}").get("text", ""))
                 if not text: return self.send(200, {"heard": ""})
                 print("Child:", text)
+                heard, text = text, fix_words(text)
                 if STUDY_END.search(text) and WATCH.get("kind") == "study" and WATCH.get("on"):
                     HW["active"] = False
                     end_study("finished")
@@ -557,7 +573,7 @@ class Web(BaseHTTPRequestHandler):
                     if any(p.lower() in text.lower() for p in PROFILES):
                         HW["child"] = next(p for p in PROFILES if p.lower() in text.lower())
                     reply = "Okay! Put your homework flat under my camera and keep it still. Let me check."
-                    return self.send(200, {"heard": text, "reply": reply, "audio": speak(reply), "homework_start": True})
+                    return self.send(200, {"heard": heard, "reply": reply, "audio": speak(reply), "homework_start": True})
                 if HW["active"]:
                     reply = hw_command(text)
                     print("Robot:", reply)
